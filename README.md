@@ -50,7 +50,7 @@ Frame generation also works with **HDR on**. This comes from [Pull Request #12](
 1. Download `install/payload/lpz_framegen.elf` from this repository.
 2. In **PS5 Payload Manager**, add it as a local payload and enable autoload. Put it **after** kstuff and elfldr. If you had another LPZ Framegen build, replace it with this one.
 3. **Restart the PS5.**
-4. **Start GTA VI** and load your save. Always start the game *after* LPZ Framegen is loaded, and **within 10 minutes** of loading it (see [Known limitations](#known-limitations)).
+4. **Start GTA VI** and load your save. Always start the game *after* LPZ Framegen is loaded, and **within 10 minutes** of loading it.
 
 You will see *"GTA VI detected. Setting up 60 FPS in 30 s"*, then *"injected. 60 FPS is on"* (or *"…starts when the game finishes loading"*).
 
