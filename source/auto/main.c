@@ -1,0 +1,144 @@
+/* Menoli auto - maestro residente da frame gen do GTA VI.
+ * Fica rodando: dispara o boot3 (espera o jogo abrir e aplica heap + 3o buffer na abertura) e,
+ * quando o 3o buffer estiver registrado, dispara o MihawkGen (ligado ate o jogo fechar).
+ * Um elf so: o boot3 e o MihawkGen vao embutidos aqui (.incbin) e sao enviados da memoria ao carregador local
+ * (127.0.0.1:9021). Nada precisa ficar em /data/lpz/bin. */
+#include <sys/types.h>
+#include <sys/sysctl.h>
+#include <sys/user.h>
+#include <sys/stat.h>
+#include <sys/mman.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <stdint.h>
+#include <stdbool.h>
+#include <unistd.h>
+#include <signal.h>
+#include <ps5/kernel.h>
+typedef struct { uint32_t app_id; uint64_t u1; uint32_t app_type; char title_id[10]; char u2[0x3c]; } app_info_t;
+int sceKernelGetAppInfo(pid_t pid, app_info_t *info);
+/* notificacao: mesmo sistema do BackPork (sceKernelSendNotificationRequest) */
+typedef struct notify_request { char unused[45]; char message[3075]; } notify_request_t;
+int sceKernelSendNotificationRequest(int, notify_request_t *, size_t, int);
+static void notify(const char *msg) {
+  notify_request_t req; memset(&req, 0, sizeof req);
+  strncpy(req.message, msg, sizeof req.message - 1);
+  sceKernelSendNotificationRequest(0, &req, sizeof req, 0);
+}
+static pid_t find_game(void) {
+  int mib[4] = {CTL_KERN, KERN_PROC, KERN_PROC_PROC, 0}; size_t sz = 0; pid_t found = -1;
+  if (sysctl(mib, 4, NULL, &sz, NULL, 0)) return -1;
+  void *buf = malloc(sz); if (!buf || sysctl(mib, 4, buf, &sz, NULL, 0)) return -1;
+  for (char *p = buf; p < (char *)buf + sz;) { struct kinfo_proc *ki = (struct kinfo_proc *)p; p += ki->ki_structsize;
+    app_info_t ai; memset(&ai, 0, sizeof ai);
+    if (!sceKernelGetAppInfo(ki->ki_pid, &ai) && !strcmp(ki->ki_comm, "eboot.bin") && strstr(ai.title_id, "38500")) { found = ki->ki_pid; break; } }
+  free(buf); return found;
+}
+static intptr_t sym(pid_t pid, const char *lib, const char *name) {
+  uint32_t h = 0; if (kernel_dynlib_handle(pid, lib, &h)) return 0; return kernel_dynlib_dlsym(pid, h, name);
+}
+#define BASE 0x400000
+#include <sys/socket.h>
+#include <netinet/in.h>
+#include <arpa/inet.h>
+/* atraso antes de injetar (s): /data/lpz/delay.txt (5..300), padrao 30. O ShadowMount aplica o backport ao abrir o jogo */
+static int read_delay(void) {
+  int v = 30; FILE *c = fopen("/data/lpz/delay.txt", "r");
+  if (c) { int x; if (fscanf(c, "%d", &x) == 1 && x >= 5 && x <= 300) v = x; fclose(c); }
+  return v;
+}
+static FILE *g_log;
+static void logf2(const char *msg) { if (g_log) { fprintf(g_log, "%s\n", msg); fflush(g_log); } }
+/* os dois payloads embutidos (caminhos passados pelo build: -DBOOT3_ELF / -DMIHAWK_ELF) */
+#define STR2(x) #x
+#define STR(x) STR2(x)
+#define EMBED(name, file) __asm__(".section .rodata\n.balign 16\n.global " #name "\n" #name ":\n.incbin \"" file "\"\n" \
+  ".global " #name "_end\n" #name "_end:\n.previous\n"); extern const unsigned char name[], name##_end[];
+EMBED(elf_boot3, STR(BOOT3_ELF))
+EMBED(elf_mihawk, STR(MIHAWK_ELF))
+/* manda um ELF (da memoria) para o carregador local (elfldr) */
+static int launch(const unsigned char *p, const unsigned char *end) {
+  int s = socket(AF_INET, SOCK_STREAM, 0); if (s < 0) return -2;
+  struct sockaddr_in a; memset(&a, 0, sizeof a); a.sin_family = AF_INET; a.sin_port = htons(9021); a.sin_addr.s_addr = htonl(0x7f000001);
+  if (connect(s, (struct sockaddr *)&a, sizeof a)) { close(s); return -3; }
+  int rc = 0;
+  while (p < end) { size_t n = end - p > 65536 ? 65536 : (size_t)(end - p); ssize_t w = write(s, p, n); if (w <= 0) { rc = -4; break; } p += w; }
+  close(s); return rc;
+}
+/* estado da rotina do 3o buffer (boot3): 2 = pronto, 3 = jogo em HDR com "hdr=0" no config (nada acrescentado) */
+static uint32_t third_buffer_state(pid_t pid) {
+  uint32_t st = 0; kernel_proc_copyout(pid, BASE + 0xE7C6F80, &st, 4); return st;
+}
+/* o desbloqueador (gtavi-unlockfps: FPS 30, resolucao, sombras, volumetricos, motion blur, correcoes) ja roda? */
+static int unlocker_running(void) {
+  int mib[4] = {CTL_KERN, KERN_PROC, KERN_PROC_PROC, 0}; size_t sz = 0; int found = 0;
+  if (sysctl(mib, 4, NULL, &sz, NULL, 0)) return 0;
+  void *buf = malloc(sz); if (!buf || sysctl(mib, 4, buf, &sz, NULL, 0)) { free(buf); return 0; }
+  for (char *p = buf; p < (char *)buf + sz;) { struct kinfo_proc *ki = (struct kinfo_proc *)p; p += ki->ki_structsize;
+    if (strstr(ki->ki_comm, "gtavi_fps") || strstr(ki->ki_comm, "unlockfps")) { found = 1; break; } }
+  free(buf); return found;
+}
+int main(void) {
+  mkdir("/data/lpz", 0777);
+  g_log = fopen("/data/lpz/auto.txt", "w");
+  logf2("lpz framegen auto: residente");
+  /* o que a frame gen precisa do GTA VI FPS Unlocker agora vem no proprio LPZ (boot3). Se ele estiver rodando junto,
+   * ele pode destravar o FPS (o padrao dele e fps=60) e brigar com as mesmas correcoes: avisa. */
+  if (unlocker_running()) { logf2("aviso: GTA VI FPS Unlocker rodando junto (nao e preciso)"); notify("LPZ Framegen: an FPS unlocker is also running. Remove it from autoload, LPZ doesn't need it"); }
+  notify("LPZ Framegen loaded. Start GTA VI to play at 60 FPS");
+  for (int ciclo = 1; ; ciclo++) {
+    char line[160];
+    /* 1. sem jogo: dispara o boot3 (ele espera o jogo para sempre) */
+    while (find_game() > 0) sleep(2);              /* (se ligou com o jogo aberto, espera ele fechar) */
+    int r = launch(elf_boot3, elf_boot3_end);
+    snprintf(line, sizeof line, "ciclo %d: boot3 disparado rc=%d", ciclo, r); logf2(line);
+    if (r) { sleep(10); continue; }
+    /* 2. espera o jogo abrir e o 3o buffer ser registrado */
+    pid_t pid = -1;
+    for (;;) { pid = find_game(); if (pid > 0) break; sleep(1); }
+    int ok = 0;
+    /* rede de seguranca: o boot3 congela o jogo (SIGSTOP) para aplicar as correcoes; se ele cair no meio, o jogo
+     * ficaria parado para sempre. Nos primeiros 30 s, manda SIGCONT a cada segundo (sem efeito se ja esta rodando). */
+    int hdr = 0;
+    for (int t = 0; t < 600 && find_game() == pid; t++) {
+      if (t >= 3 && t < 30) kill(pid, SIGCONT);
+      uint32_t st = third_buffer_state(pid);
+      if (st == 2) { ok = 1; break; }
+      if (st == 3) { hdr = 1; break; }
+      sleep(1);
+    }
+    { uint32_t st[32]; memset(st, 0, sizeof st); kernel_proc_copyout(pid, BASE + 0xE7C6F80, st, sizeof st);   /* registration record (mkcave3.py) */
+      snprintf(line, sizeof line, "ciclo %d: jogo pid=%d 3o buffer=%d hdr=%d (format %u, registrations %u, appended %u, index %u, count %u, pixel format %#lx)",
+               ciclo, pid, ok, hdr, st[11], st[10], st[30], st[1], st[8], *(unsigned long *)&st[20]); logf2(line);
+      snprintf(line, sizeof line, "  attribute: %08x %08x %08x %08x %08x %08x %08x %08x", st[12], st[13], st[14], st[15], st[16], st[17], st[18], st[19]); logf2(line); }
+    if (hdr) {
+      notify("LPZ Framegen: off in HDR (hdr=0 in /data/lpz/config.txt)");
+    } else if (ok) {
+      int delay = read_delay();                     /* deixa a abertura (e o backport do ShadowMount) assentar */
+      snprintf(line, sizeof line, "LPZ Framegen: GTA VI detected. Setting up 60 FPS in %d s", delay); notify(line);
+      snprintf(line, sizeof line, "ciclo %d: esperando %d s antes de injetar", ciclo, delay); logf2(line);
+      for (int w = 0; w < delay && find_game() == pid; w++) sleep(1);
+      if (find_game() == pid) {
+        r = launch(elf_mihawk, elf_mihawk_end);
+        snprintf(line, sizeof line, "ciclo %d: frame gen disparada rc=%d", ciclo, r); logf2(line);
+      }
+    } else {
+      notify("LPZ Framegen: couldn't start this time. Close GTA VI and open it again");
+    }
+    /* 3. espera o jogo fechar */
+    while (find_game() == pid) sleep(2);
+    snprintf(line, sizeof line, "ciclo %d: jogo fechou", ciclo); logf2(line);
+    /* jogo fechado: o injetor ja saiu sozinho; o lanceur tambem para (nada fica rodando na PS5).
+     * Para o comportamento antigo (ficar residente para a proxima partida), criar /data/lpz/keep_running */
+    if (access("/data/lpz/keep_running", F_OK)) {
+      sleep(2);
+      logf2("LPZ encerrado (jogo fechado)");
+      notify("LPZ Framegen: GTA VI closed. LPZ stopped");
+      if (g_log) fclose(g_log);
+      return 0;
+    }
+    sleep(2);
+  }
+  return 0;
+}

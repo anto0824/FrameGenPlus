@@ -1,0 +1,190 @@
+#version 450
+// LPZ Framegen: menu desenhado no buffer de tela (4K, RGBA8). Estilo "trainer": cabecalho com titulo grande,
+// faixa com versao / pagina / contador, lista escura com a linha selecionada em azul, rodape com os creditos.
+// Painel a direita da tela. A caixa (BX, BY, 1472x1088) tem de bater com os boxcopy do menu em lsfg_pipe_mg.h.
+//
+// Buffer "UI" (escrito pelo injetor, menu_logic.h):
+//   palavra 0: visivel (0/1)   palavra 2: linhas da lista (0..10)
+//   bytes 16+r: tamanho do texto da linha r   32+r: coluna onde comeca o valor (0 = sem valor)
+//   bytes 48+r: bits 0..3 icone, bit 4 seta ">" (submenu), bit 5 setas < > no valor selecionado
+//   bytes 64..: texto, ROWS x COLS (Latin-1); colunas 42-43 de cada linha: largura do valor (ou da linha), px da fonte
+//   (64 + ROWS*COLS)..: estilo por linha
+//   bytes 1024..: por glifo, coluna onde a tinta comeca e avanco (espacamento proporcional)
+//   bytes 4096..: fonte 16x32, 8 bits de cobertura (ASCII 32..127, depois Latin-1 160..255)
+// linhas: 0 titulo, 1 subtitulo, 2 pagina (centro da faixa), 3..12 lista, 13 versao (esq.), 14 contador (dir.), 15 rodape
+// estilos da lista: 0 normal, 2 selecionado, 3 discreto, 4 aviso (verde), 6 descricao
+layout(local_size_x = 8, local_size_y = 8) in;
+layout(binding = 0, rgba8) uniform image2D target;
+layout(std430, binding = 1) readonly buffer UI { uint w[]; } ui;
+
+const int COLS = 44, ROWS = 16, TEXT = 64, STYLE = 64 + ROWS * COLS, WTAB = 1024, FONT = 4096;
+const int BX = 2368, BY = 300;                 // caixa na tela (= boxcopy)
+const float PW = 1120.0, PX = 280.0;           // painel dentro da caixa (margem direita 72 px)
+const float HH = 196.0, SH = 72.0, LH = 66.0, FH = 76.0, R = 26.0;
+const vec3 BD = vec3(0.020, 0.110, 0.330), BM = vec3(0.050, 0.330, 0.800), BL = vec3(0.150, 0.560, 1.000);
+
+uint byteAt(int off) { return (ui.w[off >> 2] >> ((off & 3) * 8)) & 0xffu; }
+
+float texel(int gi, ivec2 p) {
+	if (p.x < 0 || p.y < 0 || p.x >= 16 || p.y >= 32) return 0.0;
+	return float(byteAt(FONT + gi * 512 + p.y * 16 + p.x)) / 255.0;
+}
+// cobertura do texto da linha 'row' (colunas c0 .. c0+n-1), origem o, escala s; espacamento proporcional,
+// amostragem bilinear (liso em qualquer escala)
+float textCov(int row, vec2 o, float s, int c0, int n, vec2 fp) {
+	vec2 l = (fp - o) / s;
+	if (l.x < 0.0 || l.y < 0.0 || l.y >= 32.0) return 0.0;
+	float x = 0.0;
+	for (int k = 0; k < n; k++) {
+		uint ch = byteAt(TEXT + row * COLS + c0 + k);
+		int gi = ch >= 32u && ch < 128u ? int(ch) - 32 : ch >= 160u ? int(ch) - 160 + 96 : 0;
+		float adv = float(byteAt(WTAB + gi * 2 + 1));
+		if (l.x < x + adv) {
+			vec2 f = vec2(l.x - x + float(byteAt(WTAB + gi * 2)), l.y) - 0.5;
+			ivec2 i = ivec2(floor(f)); vec2 t = f - vec2(i);
+			return mix(mix(texel(gi, i), texel(gi, i + ivec2(1, 0)), t.x),
+			           mix(texel(gi, i + ivec2(0, 1)), texel(gi, i + ivec2(1, 1)), t.x), t.y);
+		}
+		x += adv;
+	}
+	return 0.0;
+}
+float rowW(int row) {                                   // largura gravada pelo injetor (px da fonte)
+	return float(byteAt(TEXT + row * COLS + 42) | (byteAt(TEXT + row * COLS + 43) << 8));
+}
+float seg(vec2 p, vec2 a, vec2 b) {
+	vec2 pa = p - a, ba = b - a;
+	return length(pa - ba * clamp(dot(pa, ba) / dot(ba, ba), 0.0, 1.0));
+}
+float line(vec2 p, vec2 a, vec2 b, float w) { return clamp(w - seg(p, a, b), 0.0, 1.0); }
+float ring(vec2 p, float r, float w) { return clamp(w - abs(length(p) - r), 0.0, 1.0); }
+// icones (desenho vetorial, ~36 px, p relativo ao centro)
+float icon(int id, vec2 p) {
+	float a = 0.0;
+	if (id == 1) {                                    // liga/desliga
+		a = ring(p, 13.0, 2.0) * step(5.5, abs(p.x) + step(0.0, p.y) * 99.0);
+		a = max(a, line(p, vec2(0, -17), vec2(0, -3), 2.0));
+	} else if (id == 2) {                             // ajustes (preset)
+		for (int j = -1; j <= 1; j++) {
+			float y = float(j) * 11.0, kx = float(j * j * 10 - j * 4 - 3);
+			a = max(a, line(p, vec2(-15, y), vec2(15, y), 1.6));
+			a = max(a, clamp(5.5 - length(p - vec2(kx, y)), 0.0, 1.0));
+		}
+	} else if (id == 3) {                             // barras (contador de FPS)
+		for (int j = 0; j < 3; j++) {
+			float x = float(j) * 12.0 - 12.0, h = 8.0 + float(j) * 9.0;
+			vec2 d = abs(p - vec2(x, 15.0 - h * 0.5)) - vec2(3.5, h * 0.5);
+			a = max(a, clamp(0.5 - max(d.x, d.y), 0.0, 1.0));
+		}
+	} else if (id == 4) {                             // engrenagem (avancadas)
+		vec2 q = vec2(p.x + p.y, p.y - p.x) * 0.7071;
+		vec2 m = min(abs(p), abs(q));
+		float teeth = step(min(m.x, m.y), 4.0) * step(length(p), 17.5);
+		float body = step(length(p), 12.5);
+		a = max(teeth, body) * step(5.0, length(p));
+	} else if (id == 5) {                             // salvar (visto)
+		a = max(line(p, vec2(-13, 0), vec2(-4, 10), 2.4), line(p, vec2(-4, 10), vec2(14, -11), 2.4));
+	} else if (id == 6) {                             // voltar
+		a = max(line(p, vec2(-14, 0), vec2(14, 0), 2.0), max(line(p, vec2(-14, 0), vec2(-4, -10), 2.0), line(p, vec2(-14, 0), vec2(-4, 10), 2.0)));
+	} else if (id == 7) {                             // tela (resolucao)
+		vec2 d = abs(p - vec2(0, -3)) - vec2(16, 11);
+		a = clamp(2.0 - abs(max(d.x, d.y)), 0.0, 1.0);
+		a = max(a, line(p, vec2(-8, 14), vec2(8, 14), 1.8));
+	} else if (id == 8) {                             // relogio (latencia)
+		a = max(ring(p, 14.0, 2.0), max(line(p, vec2(0), vec2(0, -9), 2.0), line(p, vec2(0), vec2(7, 0), 2.0)));
+	} else if (id == 9) {                             // losango (nitidez)
+		a = max(clamp(2.0 - abs(abs(p.x) + abs(p.y) - 14.0), 0.0, 1.0), clamp(6.0 - abs(p.x) - abs(p.y), 0.0, 1.0));
+	} else if (id == 10) {                            // controle (atalhos)
+		vec2 d = abs(p) - vec2(15, 9);
+		a = clamp(2.0 - abs(length(max(d, 0.0)) + min(max(d.x, d.y), 0.0) - 2.0), 0.0, 1.0);
+		a = max(a, max(line(p, vec2(-11, 0), vec2(-3, 0), 1.6), line(p, vec2(-7, -4), vec2(-7, 4), 1.6)));
+		a = max(a, max(clamp(3.0 - length(p - vec2(6, -2)), 0.0, 1.0), clamp(3.0 - length(p - vec2(11, 3)), 0.0, 1.0)));
+	}
+	return a;
+}
+float chevron(vec2 p, float s) {                       // ">" (s = meia altura)
+	return max(line(p, vec2(-s * 0.5, -s), vec2(s * 0.5, 0), 2.2), line(p, vec2(s * 0.5, 0), vec2(-s * 0.5, s), 2.2));
+}
+float gem(vec2 p) {                                    // losango do rodape
+	return clamp(11.0 - abs(p.x) * 1.4 - abs(p.y), 0.0, 1.0);
+}
+
+void main() {
+	if (ui.w[0] == 0u) return;
+	ivec2 q = ivec2(gl_GlobalInvocationID.xy);
+	vec2 fp = vec2(q) + 0.5 - vec2(PX, 0.0);           // coordenadas no painel
+	int n = clamp(int(ui.w[2]), 0, 10);
+	float LT = HH + SH, LB = LT + float(n) * LH + 14.0, PH = LB + FH;
+	if (fp.x < 0.0 || fp.y < 0.0 || fp.x >= PW || fp.y >= PH) return;
+	vec2 cq = clamp(fp, vec2(R), vec2(PW, PH) - R);
+	float edge = clamp(R - length(fp - cq) + 0.5, 0.0, 1.0);
+	if (edge <= 0.0) return;
+	ivec2 P = ivec2(BX, BY) + q;
+	vec3 bg = imageLoad(target, P).rgb, c;
+	// um unico texto por pixel: linha, origem, escala, primeira coluna, quantas, cor
+	int trow = 0, tc0 = 0, tn = 0; vec2 to = vec2(0.0); float ts = 1.75; vec3 tcol = vec3(1.0);
+	// uma unica seta por pixel: centro, meia altura, sentido (+1 ">", -1 "<"), cor
+	vec2 ac = vec2(-999.0); float ah = 10.0, ad = 1.0;
+	vec3 fg = vec3(1.0);
+
+	if (fp.y < HH) {                                   // ---- cabecalho: titulo grande + subtitulo
+		c = mix(BM, BD, clamp(fp.x / PW * 0.35 + fp.y / HH * 0.65, 0.0, 1.0));
+		vec2 g = fp - vec2(PW - 170.0, 30.0);
+		c += BL * 0.45 * exp(-dot(g, g) / 26000.0);
+		c *= 1.0 + 0.06 * step(0.82, fract((fp.x + fp.y * 0.7) / 64.0));   // faixas diagonais discretas
+		c = mix(c, BL, 0.6 * step(HH - 3.0, fp.y));    // filete embaixo
+		if (fp.y < 142.0) { trow = 0; ts = 4.0; to.y = 14.0; }
+		else { trow = 1; ts = 1.25; to.y = 148.0; tcol = vec3(0.75, 0.87, 1.0); }
+		tn = int(byteAt(16 + trow));
+		to.x = (PW - rowW(trow) * ts) * 0.5;
+	} else if (fp.y < LT) {                            // ---- faixa: versao | pagina | contador
+		c = mix(BL, BM, (fp.y - HH) / SH);
+		to.y = HH + 9.0;
+		if (fp.x < PW * 0.3) { trow = 13; ts = 1.65; to.x = 34.0; }
+		else if (fp.x > PW * 0.7) { trow = 14; ts = 1.65; }
+		else trow = 2;
+		tn = int(byteAt(16 + trow));
+		float w = rowW(trow) * ts;
+		to.x = trow == 13 ? 34.0 : trow == 14 ? PW - 34.0 - w : (PW - w) * 0.5;
+	} else if (fp.y < PH - FH) {                       // ---- lista
+		c = mix(bg, mix(vec3(0.115, 0.12, 0.135), vec3(0.075, 0.08, 0.09), (fp.y - LT) / (LB - LT)), 0.94);
+		int li = int((fp.y - LT) / LH);
+		if (li < n) {
+			int row = 3 + li;
+			float top = LT + float(li) * LH, ry = fp.y - top, cy = top + LH * 0.5;
+			uint st = byteAt(STYLE + row), meta = byteAt(48 + row);
+			fg = vec3(0.95);
+			if (st == 2u) { c = mix(BL, BM, ry / LH) * (1.0 + 0.25 * step(ry, 2.0)); fg = vec3(1.0); }
+			else if (st == 3u) fg = vec3(0.55, 0.58, 0.64);
+			else if (st == 4u) fg = vec3(0.45, 1.0, 0.60);
+			else if (st == 6u) { fg = vec3(0.60, 0.70, 0.84); ts = 1.4; }
+			else if (li > 0) c = mix(c, vec3(1.0), 0.05 * step(ry, 1.0));   // separador fino
+			int ic = int(meta & 15u), len = int(byteAt(16 + row)), sp = int(byteAt(32 + row));
+			if (ic > 0) c = mix(c, fg, icon(ic, fp - vec2(54.0, cy)));
+			float xr = PW - 34.0;
+			if ((meta & 16u) != 0u) { ac = vec2(xr - 8.0, cy); ah = 12.0; xr -= 40.0; }
+			bool arrows = sp > 0 && (meta & 32u) != 0u && st == 2u;
+			if (arrows) xr -= 34.0;
+			float vx = xr - rowW(row) * ts;
+			trow = row; tcol = fg; to.y = top + (LH - 32.0 * ts) * 0.5;
+			if (sp > 0 && fp.x >= vx - 40.0) {         // valor (a direita)
+				tc0 = sp; tn = len - sp; to.x = vx;
+				if (st != 2u) tcol = vec3(0.70, 0.82, 1.0);
+				if (arrows) { if (fp.x < vx) { ac = vec2(vx - 22.0, cy); ad = -1.0; } else ac = vec2(xr + 26.0, cy); }
+			} else {                                   // rotulo
+				tn = sp > 0 ? sp : len; to.x = (ic > 0 || st == 6u) ? 96.0 : 36.0;
+			}
+		}
+	} else {                                           // ---- rodape: creditos entre dois losangos
+		c = mix(BM, BD, clamp((fp.y - (PH - FH)) / FH * 0.8 + fp.x / PW * 0.2, 0.0, 1.0));
+		c = mix(c, BL, 0.6 * step(fp.y, PH - FH + 3.0));
+		trow = 15; ts = 1.5; tn = int(byteAt(31));
+		float tw = rowW(15) * ts, cy = PH - FH * 0.5;
+		to = vec2((PW - tw) * 0.5, cy - 24.0);
+		float gm = max(gem(fp - vec2(to.x - 34.0, cy)), gem(fp - vec2(to.x + tw + 34.0, cy)));
+		c = mix(c, vec3(0.55, 0.80, 1.0), gm);
+	}
+	c = mix(c, fg, chevron(vec2((fp.x - ac.x) * ad, fp.y - ac.y), ah));
+	c = mix(c, tcol, textCov(trow, to, ts, tc0, tn, fp));
+	imageStore(target, P, vec4(mix(bg, c, edge), 1.0));
+}
