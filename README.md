@@ -113,17 +113,10 @@ Everything lives in `/data/lpz/` on the PS5.
 
 | Problem | What to do |
 | --- | --- |
-| *injection failed* | Close GTA VI and open it again. If it keeps happening, send `mihawk.txt` and `auto.txt`. |
+| *Stuck on black screen on launch* | Close GTA VI and open it again. If it keeps happening, send `mihawk.txt` and `auto.txt`. |
 | Nothing happens when you open GTA VI | The game was probably opened more than 10 minutes after LPZ was loaded. Restart the PS5 and open the game sooner. |
-| Problems only with HDR on | Add `hdr=0` to `config.txt`: LPZ then leaves the game alone while HDR is on. |
 | The game crashed in a mode | On the next start LPZ switches back to *Balanced* by itself and tells you. |
 | *another game patch uses the same memory* | Another game patch is installed. Remove it and restart the game. |
-
-## Known limitations
-
-- `boot3` waits **10 minutes** for the game after the payload loads. If you open GTA VI later, LPZ can't prepare it: restart the PS5.
-- In HDR, the menu and the FPS counter use full HDR brightness, so they can look very bright.
-- **Hair** can still look a little soft or doubled in motion, because the game gives no motion vectors for it.
 
 ## Uninstall
 
@@ -144,7 +137,7 @@ The menu and counter shaders (`source/mihawk/menu.comp`, `overlay.comp`) are com
 ## Credits and license
 
 - **LPZ Framegen** by **Lilpez**: [github.com/Lilpez/LPZ-Framegen](https://github.com/Lilpez/LPZ-Framegen). This fork is by **anto0824**.
-- **HDR support** and the safer memory layout: [Pull Request #12](https://github.com/Lilpez/LPZ-Framegen/pull/12) by **Darkatek7**.
+- **HDR support** and the safer memory layout: (https://github.com/Lilpez/LPZ-Framegen/pull/12) by **Darkatek7**.
 - **MihawkGen** neural frame generation by **Mihawk**: [github.com/mihawk-99/PS5_MihawkGen](https://github.com/mihawk-99/PS5_MihawkGen).
 - Notification method from [BackPork](https://github.com/BestPig/BackPork) by **BestPig**.
 - Game patch locations as documented by the [GTA VI FPS Unlocker](https://github.com/leomars32012-cyber/ps5-fpsunlocker-gta6-Experimental) project by **leomars32012-cyber**.
