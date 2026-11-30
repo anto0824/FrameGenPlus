@@ -113,7 +113,7 @@ Everything lives in `/data/lpz/` on the PS5.
 
 | Problem | What to do |
 | --- | --- |
-| *Stuck on black screen on launch* | Close GTA VI and open it again. If it keeps happening, send `mihawk.txt` and `auto.txt`. |
+| *Stuck on black screen on launch* | Close GTA VI , launch LPZ elf again and open GTA again.|
 | Nothing happens when you open GTA VI | The game was probably opened more than 10 minutes after LPZ was loaded. Restart the PS5 and open the game sooner. |
 | The game crashed in a mode | On the next start LPZ switches back to *Balanced* by itself and tells you. |
 | *another game patch uses the same memory* | Another game patch is installed. Remove it and restart the game. |
