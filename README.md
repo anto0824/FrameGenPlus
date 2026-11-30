@@ -1,4 +1,4 @@
-# LPZ Framegen for GTA VI (PS5) — anto0824 fork
+# FrameGenPlus for GTA VI (PS5) — anto0824 fork
 
 Frame generation for **Grand Theft Auto VI** on a jailbroken **base PS5**: the game runs at 30 FPS and LPZ Framegen inserts a generated frame between every two real ones, so the TV gets **60 frames per second**.
 
