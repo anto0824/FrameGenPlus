@@ -1,5 +1,6 @@
 # LPZ Framegen for GTA VI (PS5) - ANTO0824 Fork
 
+![Menu](img/apercu.png)
 TURN OFF HDR TO USE
 Works only on PS5 base Models.
 Tested on 5.50 with shadowmount+ and kstuff test 3.
@@ -7,6 +8,8 @@ Tested on 5.50 with shadowmount+ and kstuff test 3.
 Changes from the original version : 
 - Added delay for shadow mount backport to have time to initiate. ( 30s delay )
 - Changed menu UI
+- Changed Fps overlay design
+- Added customisation for fps overlay
 - Changed Notifications system (wasn't working before)
 
 Different notifications :
@@ -20,5 +23,3 @@ Initialising : Initializing in game...
 Successful injected : Injected. 60 FPS is on (or ..."starts when the game finishes loading" if the game is still loading)
 
 Failed injection : injection failed. Close GTA VI and open it again
-
-New ui : 
